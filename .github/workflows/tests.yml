@@ -528,3 +528,158 @@ jobs:
             coverage.xml
             htmlcov/
           retention-days: 14
+
+  compatibility-future:
+    name: Compatibility HA future
+    runs-on: ubuntu-latest
+
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
+    continue-on-error: true
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-lint.txt
+
+      - name: Detect future Home Assistant version
+        id: detect
+        run: |
+          python -m pip install --upgrade pip packaging
+
+          python -m pip index versions homeassistant \
+            --pre --json > ha-versions.json
+
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          from packaging.version import Version
+
+          data = json.loads(
+              Path("ha-versions.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          versions = [
+              Version(version)
+              for version in data["versions"]
+          ]
+
+          stable = max(
+              version
+              for version in versions
+              if not version.is_prerelease
+          )
+
+          future = [
+              version
+              for version in versions
+              if version.is_prerelease
+              and version > stable
+          ]
+
+          print(f"Latest stable version: {stable}")
+
+          with open(
+              os.environ["GITHUB_OUTPUT"],
+              "a",
+              encoding="utf-8",
+          ) as output:
+              if future:
+                  selected = max(future)
+                  print(f"Future version: {selected}")
+                  output.write("available=true\n")
+                  output.write(f"version={selected}\n")
+              else:
+                  print("No future version available")
+                  output.write("available=false\n")
+          PY
+
+      - name: No future version available
+        if: steps.detect.outputs.available == 'false'
+        run: |
+          echo "No newer Home Assistant prerelease available." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Node.js
+        if: steps.detect.outputs.available == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Prepare future requirements
+        if: steps.detect.outputs.available == 'true'
+        env:
+          HA_VERSION: ${{ steps.detect.outputs.version }}
+        run: |
+          sed \
+            -e "s/^homeassistant==.*/homeassistant==${HA_VERSION}/" \
+            -e '/^pytest-homeassistant==/d' \
+            requirements-dev.txt \
+            > requirements-future.txt
+
+          cat requirements-future.txt
+
+      - name: Install future dependencies
+        if: steps.detect.outputs.available == 'true'
+        run: |
+          python -m pip install -r requirements-future.txt
+          python -m pip check
+
+      - name: Show test environment
+        if: steps.detect.outputs.available == 'true'
+        run: |
+          python --version
+          node --version
+          python -m pytest --version
+          python -m pip show homeassistant
+          python -m pip show pytest-asyncio
+          python -m pip show pytest-cov
+
+      - name: Run future compatibility tests
+        if: steps.detect.outputs.available == 'true'
+        run: |
+          python -m pytest \
+            -p pytest_asyncio \
+            -p pytest_cov \
+            scripts/tests/ \
+            -v \
+            -rs \
+            --tb=short \
+            --junitxml=pytest-results.xml \
+            --cov=custom_components/day_planner \
+            --cov-report=term-missing \
+            --cov-report=xml \
+            --cov-report=html
+
+      - name: Upload future compatibility report
+        if: always() && steps.detect.outputs.available == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: compatibility-future-ha-${{ steps.detect.outputs.version }}
+          path: |
+            pytest-results.xml
+            coverage.xml
+            htmlcov/
+          if-no-files-found: warn
+          retention-days: 14
