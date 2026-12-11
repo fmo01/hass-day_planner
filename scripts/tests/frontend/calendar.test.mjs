@@ -484,3 +484,147 @@ test('cancel and Escape close the forms without writing', () => {
     assert.ok(!(mode === 'create' ? form.card._creatingCalendarException : form.card._editingCalendarExceptionId));
   }
 });
+
+// Action selector loading regressions (03C).
+function actionSelectorFixture(t, { loaded = false, reject = false, appendFails = false } = {}) {
+  const pending = deferred();
+  const selector = { style: {}, remove: t.mock.fn() };
+  const createElement = t.mock.fn(() => selector);
+  const appendChild = t.mock.fn(() => {
+    if (appendFails) throw new Error('append failed');
+  });
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalWhenDefined = Object.getOwnPropertyDescriptor(customElements, 'whenDefined');
+  const originalGet = customElements.get;
+  t.after(() => {
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else delete globalThis.document;
+    if (originalWhenDefined) Object.defineProperty(customElements, 'whenDefined', originalWhenDefined);
+    else delete customElements.whenDefined;
+  });
+  globalThis.document = { createElement, body: { appendChild } };
+  customElements.whenDefined = t.mock.fn(() => reject ? Promise.reject(new Error('load failed')) : pending.promise);
+  t.mock.method(customElements, 'get', (name) =>
+    name === 'ha-automation-action' && loaded ? class {} : originalGet(name));
+  const timer = {};
+  const setTimer = t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    timer.callback = callback;
+    timer.delay = delay;
+    return timer;
+  });
+  const clearTimer = t.mock.method(globalThis, 'clearTimeout', () => {});
+  const log = t.mock.method(console, 'error', () => {});
+  return { selector, createElement, appendChild, pending, timer, setTimer, clearTimer, log };
+}
+
+function assertSelectorCleanup(fixture) {
+  assert.equal(fixture.selector.remove.mock.callCount(), 1);
+  assert.equal(fixture.clearTimer.mock.callCount(), 1);
+  assert.deepEqual(fixture.clearTimer.mock.calls[0].arguments, [fixture.timer]);
+}
+
+test('action selector already loaded needs no temporary element or timer', async (t) => {
+  const fixture = actionSelectorFixture(t, { loaded: true });
+  const card = cardFixture();
+  assert.equal(await card._ensureActionSelectorLoaded(), true);
+  assert.equal(fixture.createElement.mock.callCount(), 0);
+  assert.equal(fixture.setTimer.mock.callCount(), 0);
+  assert.equal(fixture.log.mock.callCount(), 0);
+});
+
+test('action selector loads and cleans up its temporary element and timer', async (t) => {
+  const fixture = actionSelectorFixture(t);
+  const card = cardFixture();
+  const loading = card._ensureActionSelectorLoaded();
+  assert.deepEqual(fixture.createElement.mock.calls[0].arguments, ['ha-selector']);
+  assert.deepEqual(fixture.appendChild.mock.calls[0].arguments, [fixture.selector]);
+  assert.equal(fixture.selector.hass, card._hass);
+  assert.deepEqual(fixture.selector.selector, { action: {} });
+  assert.deepEqual(fixture.selector.value, []);
+  assert.equal(fixture.selector.style.display, 'none');
+  assert.deepEqual(customElements.whenDefined.mock.calls[0].arguments, ['ha-automation-action']);
+  assert.equal(fixture.timer.delay, 10000);
+  fixture.pending.resolve();
+  assert.equal(await loading, true);
+  assertSelectorCleanup(fixture);
+  assert.equal(card._error, null);
+  assert.equal(fixture.log.mock.callCount(), 0);
+});
+
+for (const language of ['fr', 'en']) {
+  test(`action selector timeout reports a translated error (${language}) and cleans up`, async (t) => {
+    const fixture = actionSelectorFixture(t);
+    const card = cardFixture(language);
+    const render = t.mock.method(card, 'render', () => {});
+    const loading = card._ensureActionSelectorLoaded();
+    assert.equal(fixture.timer.delay, 10000);
+    fixture.timer.callback();
+    assert.equal(await loading, false);
+    assert.equal(card._error, translations[language].errors.action_selector_loading);
+    assert.equal(render.mock.callCount(), 1);
+    assert.equal(fixture.log.mock.callCount(), 1);
+    assert.match(fixture.log.mock.calls[0].arguments[1].message, /timeout/);
+    assertSelectorCleanup(fixture);
+    fixture.pending.resolve();
+    await Promise.resolve();
+    assert.equal(render.mock.callCount(), 1);
+  });
+}
+
+test('action selector rejected loading cleans up and reports failure', async (t) => {
+  const fixture = actionSelectorFixture(t, { reject: true });
+  const card = cardFixture();
+  assert.equal(await card._ensureActionSelectorLoaded(), false);
+  assert.equal(card._error, translations.fr.errors.action_selector_loading);
+  assert.equal(fixture.log.mock.callCount(), 1);
+  assertSelectorCleanup(fixture);
+});
+
+test('action selector cleans up even if insertion fails before starting a timer', async (t) => {
+  const fixture = actionSelectorFixture(t, { appendFails: true });
+  const card = cardFixture();
+  card._i18n = null;
+  assert.equal(await card._ensureActionSelectorLoaded(), false);
+  assert.equal(card._error, "Impossible de charger l'éditeur d'actions Home Assistant.");
+  assert.equal(fixture.selector.remove.mock.callCount(), 1);
+  assert.equal(fixture.setTimer.mock.callCount(), 0);
+  assert.equal(fixture.clearTimer.mock.callCount(), 0);
+});
+
+for (const mode of ['create', 'duplicate', 'edit']) {
+  test(`action selector ${mode} opens only after successful loading`, async (t) => {
+    for (const success of [false, true]) {
+      const card = cardFixture();
+      const action = { id: 'action', label: 'Action', sequence: [{ action: 'light.turn_on' }] };
+      card._configuration.moments = [{ id: 'moment', name: 'Moment', actions: [action] }];
+      card._editingMomentActionsId = 'moment';
+      const handlers = {};
+      const button = { dataset: { actionId: action.id }, addEventListener(name, fn) { handlers[name] = fn; } };
+      card.shadowRoot.querySelector = (selector) =>
+        mode === 'create' && selector === '#add-moment-action' ? button : null;
+      card.shadowRoot.querySelectorAll = (selector) =>
+        mode !== 'create' && selector === `.${mode}-moment-action[data-action-id]` ? [button] : [];
+      const load = t.mock.method(card, '_ensureActionSelectorLoaded', async () => success);
+      card._bindEvents();
+      await handlers.click({ stopPropagation() {} });
+      assert.equal(load.mock.callCount(), 1);
+      assert.equal(card._creatingMomentAction, success && mode !== 'edit');
+      assert.equal(card._editingMomentActionId, success && mode === 'edit' ? action.id : null);
+      assert.equal(card._duplicatingMomentActionSourceId, success && mode === 'duplicate' ? action.id : null);
+      assert.deepEqual(card._newMomentActionSequence, success && mode === 'duplicate' ? action.sequence : []);
+      assert.deepEqual(card._editingMomentActionSequence, success && mode === 'edit' ? action.sequence : []);
+    }
+  });
+}
+
+test('action selector error is displayed safely in the action groups dialog', () => {
+  const card = cardFixture();
+  card._configuration.moments = [{ id: 'moment', name: 'Moment', actions: [] }];
+  card._editingMomentActionsId = 'moment';
+  assert.doesNotMatch(card._renderMomentActionsDialog(), /class="modal-error"/);
+  card._error = '<script>bad</script>';
+  const html = card._renderMomentActionsDialog();
+  assert.match(html, /class="modal-error" role="alert"/);
+  assert.ok(html.includes('&lt;script&gt;bad&lt;/script&gt;'));
+  assert.ok(!html.includes('<script>'));
+});

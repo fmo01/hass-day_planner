@@ -946,7 +946,9 @@ class DayPlannerCard extends HTMLElement {
     });
 
     this.shadowRoot.querySelector('#add-moment-action')?.addEventListener('click', async () => {
-      await this._ensureActionSelectorLoaded();
+      if (!(await this._ensureActionSelectorLoaded())) {
+        return;
+      }
 
       this._creatingMomentAction = true;
       this._duplicatingMomentActionSourceId = null;
@@ -971,7 +973,9 @@ class DayPlannerCard extends HTMLElement {
             return;
           }
 
-          await this._ensureActionSelectorLoaded();
+          if (!(await this._ensureActionSelectorLoaded())) {
+            return;
+          }
 
           this._duplicatingMomentActionSourceId = action.id;
           this._creatingMomentActionDraft = {
@@ -1110,7 +1114,9 @@ class DayPlannerCard extends HTMLElement {
           return;
         }
 
-        await this._ensureActionSelectorLoaded();
+        if (!(await this._ensureActionSelectorLoaded())) {
+          return;
+        }
 
         this._editingMomentActionId = action.id;
 
@@ -1367,25 +1373,53 @@ class DayPlannerCard extends HTMLElement {
 
   async _ensureActionSelectorLoaded() {
     if (customElements.get('ha-automation-action')) {
-      return;
+      return true;
     }
 
-    const selector = document.createElement('ha-selector');
-
-    selector.hass = this._hass;
-    selector.selector = {
-      action: {},
-    };
-    selector.value = [];
-
-    selector.style.display = 'none';
-
-    document.body.appendChild(selector);
+    let selector = null;
+    let timeoutId = null;
 
     try {
-      await customElements.whenDefined('ha-automation-action');
+      selector = document.createElement('ha-selector');
+
+      selector.hass = this._hass;
+      selector.selector = {
+        action: {},
+      };
+      selector.value = [];
+
+      selector.style.display = 'none';
+
+      document.body.appendChild(selector);
+
+      await Promise.race([
+        customElements.whenDefined('ha-automation-action'),
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(new Error('Home Assistant action selector loading timeout'));
+          }, 10000);
+        }),
+      ]);
+
+      return true;
+    } catch (error) {
+      console.error('Day Planner action selector loading error', error);
+
+      this._error =
+        this._i18n?.t(
+          'errors.action_selector_loading',
+          "Impossible de charger l'éditeur d'actions Home Assistant."
+        ) ?? "Impossible de charger l'éditeur d'actions Home Assistant.";
+
+      this.render();
+
+      return false;
     } finally {
-      selector.remove();
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+
+      selector?.remove();
     }
   }
 
@@ -1716,6 +1750,12 @@ class DayPlannerCard extends HTMLElement {
             )}
           </div>
   
+          ${this._error ? `
+            <div class="modal-error" role="alert">
+              ${escapeHtml(this._error)}
+            </div>
+          ` : ''}
+
           <div class="modal-moment-name">
             ${
               moment.icon
@@ -5861,7 +5901,7 @@ if (!customElements.get('day-planner-card')) {
 }
 
 console.info(
-  '%c DAY-PLANNER-CARD %c v0.2.13',
+  '%c DAY-PLANNER-CARD %c v0.2.14',
   'color: orange; font-weight: bold; background: black',
   'color: white; font-weight: bold; background: dimgray'
 );

@@ -137,6 +137,7 @@
   },
   "errors": {
     "invalid_date": "Veuillez choisir une date valide.",
+    "action_selector_loading": "Impossible de charger l'éditeur d'actions Home Assistant.",
     "duplicate_calendar_exception_date": "Une exception existe déjà pour cette date.",
     "calendar_exception_day_type_unknown": "Ce type de journée n’existe plus. Veuillez en sélectionner un autre.",
     "cycle_not_found": "Ce cycle n'existe plus.",
