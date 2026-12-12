@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.3](https://github.com/fmo01/hass-day_planner/compare/0.4.2...0.4.3) (2026-12-11)
+
+### Bug Fixes
+
+* **frontend:** handle Home Assistant action selector loading failures ([4960a59](https://github.com/fmo01/hass-day_planner/commit/4960a5950fece83543de2bd1b895d8e3bed28784))
+
 ## [0.4.2](https://github.com/fmo01/hass-day_planner/compare/0.4.1...0.4.2) (2026-11-18)
 
 ### Bug Fixes

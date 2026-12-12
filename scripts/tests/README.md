@@ -270,7 +270,7 @@ La couverture est suivie sans seuil bloquant. L'objectif de 100 % ne nécessite 
 Les valeurs ci-dessous proviennent de l'exécution GitHub Actions réussie datée dans le tableau. Elles seront actualisées automatiquement lors d'une prochaine exécution.
 
 <!-- COVERAGE-MODULES-START -->
-Dernière mise à jour : **2026-12-08 10:14:46 Europe/Paris**
+Dernière mise à jour : **2026-12-11 23:56:47 Europe/Paris**
 
 | Package | Composant | Instructions | Non couvertes | Couverture |
 |---|---|---:|---:|---:|
@@ -410,7 +410,7 @@ pytest-homeassistant 2026.12.1
 Tests exécutés : 849 
 Tests réussis : 849 
 Couverture totale : 100.00%
-Dernière exécution : 2026-12-08 10:14:46 Europe/Paris
+Dernière exécution : 2026-12-11 23:56:47 Europe/Paris
 ```
 <!-- TEST-ENV-END -->
 
