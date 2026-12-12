@@ -628,3 +628,116 @@ test('action selector error is displayed safely in the action groups dialog', ()
   assert.ok(html.includes('&lt;script&gt;bad&lt;/script&gt;'));
   assert.ok(!html.includes('<script>'));
 });
+
+// Management panel regressions (04E).
+const panelModule = new URL('day-planner-panel.js', frontend);
+
+function panelFixture(t, Panel) {
+  const card = { setConfig: t.mock.fn() };
+  const menu = {};
+  const attributes = new Set();
+  t.mock.method(HTMLElement.prototype, 'attachShadow', function () {
+    this.shadowRoot = {
+      querySelector: (selector) => ({ 'day-planner-card': card, 'ha-menu-button': menu })[selector],
+    };
+  });
+  const panel = new Panel();
+  panel.toggleAttribute = (name, enabled) => {
+    if (enabled) attributes.add(name);
+    else attributes.delete(name);
+  };
+  return { panel, card, menu, attributes };
+}
+
+test('management panel reuses the registered card and registers itself only once', async (t) => {
+  const Card = registry.get('day-planner-card');
+  const define = t.mock.method(customElements, 'define');
+  await import(panelModule);
+  const Panel = registry.get('day-planner-panel');
+  assert.equal(typeof Panel, 'function');
+  assert.equal(registry.get('day-planner-card'), Card);
+  assert.deepEqual(define.mock.calls.map((call) => call.arguments[0]), ['day-planner-panel']);
+  await import(new URL('day-planner-panel.js?duplicate-registration', frontend));
+  assert.equal(registry.get('day-planner-panel'), Panel);
+  assert.equal(define.mock.callCount(), 1);
+});
+
+test('management panel imports the card when it is not registered', async () => {
+  // Use a fresh process: the main test module has already imported the card.
+  const { spawnSync } = await import('node:child_process');
+  const script = `
+    import assert from 'node:assert/strict';
+    const registry = new Map();
+    const registrations = [];
+    globalThis.HTMLElement = class {};
+    globalThis.customElements = {
+      get: (name) => registry.get(name),
+      define: (name, value) => { registrations.push(name); registry.set(name, value); },
+    };
+    globalThis.window = {};
+    await import(${JSON.stringify(panelModule.href)});
+    assert.deepEqual(registrations.filter((name) => name.startsWith('day-planner-')),
+      ['day-planner-card', 'day-planner-panel']);
+    assert.equal(typeof registry.get('day-planner-card'), 'function');
+    assert.equal(typeof registry.get('day-planner-panel'), 'function');
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test('management panel configures its embedded card', async (t) => {
+  await import(panelModule);
+  const { panel, card } = panelFixture(t, registry.get('day-planner-panel'));
+  assert.deepEqual(card.setConfig.mock.calls.map((call) => call.arguments),
+    [[{ type: 'custom:day-planner-card' }]]);
+  assert.match(panel.shadowRoot.innerHTML, /<ha-menu-button>/);
+  assert.match(panel.shadowRoot.innerHTML, /<day-planner-card>/);
+});
+
+test('management panel forwards every hass update to the card and menu', async (t) => {
+  await import(panelModule);
+  const { panel, card, menu } = panelFixture(t, registry.get('day-planner-panel'));
+  for (const hass of [{ user: { is_admin: true } }, { user: { is_admin: false } }]) {
+    panel.hass = hass;
+    assert.equal(panel.hass, hass);
+    assert.equal(card.hass, hass);
+    assert.equal(menu.hass, hass);
+  }
+});
+
+test('management panel updates narrow layout and menu in both directions', async (t) => {
+  await import(panelModule);
+  const { panel, menu, attributes } = panelFixture(t, registry.get('day-planner-panel'));
+  for (const narrow of [true, false, 1, 0]) {
+    panel.narrow = narrow;
+    assert.equal(attributes.has('narrow'), Boolean(narrow));
+    assert.equal(menu.narrow, Boolean(narrow));
+  }
+});
+
+test('management panel preserves configuration and upgrades pre-defined properties', async (t) => {
+  await import(panelModule);
+  const { panel, card, menu, attributes } = panelFixture(t, registry.get('day-planner-panel'));
+  const config = { config: { example: true } };
+  const hass = { user: { is_admin: false } };
+  for (const [name, value] of Object.entries({ panel: config, narrow: true, hass })) {
+    Object.defineProperty(panel, name, { value, writable: true, configurable: true });
+  }
+  panel.connectedCallback();
+  for (const name of ['panel', 'narrow', 'hass']) assert.equal(Object.hasOwn(panel, name), false);
+  assert.equal(panel.panel, config);
+  assert.equal(panel.hass, hass);
+  assert.equal(card.hass, hass);
+  assert.equal(menu.hass, hass);
+  assert.equal(menu.narrow, true);
+  assert.equal(attributes.has('narrow'), true);
+  panel.connectedCallback();
+  assert.equal(panel.panel, config);
+  assert.equal(card.hass, hass);
+  const next = { config: {} };
+  panel.panel = next;
+  assert.equal(panel.panel, next);
+});
